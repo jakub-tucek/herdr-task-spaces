@@ -94,6 +94,10 @@ test("a machine that goes away keeps its PR link, marked outdated", async () => 
   assert.equal(prMarker(reader.state(git())).label, "Open");
   away = true; now += PR_TTL;
   await reader.refresh(git(), {});
+  // One missed read is a blip, not an outdated badge.
+  assert.equal(prMarker(reader.state(git()), now).label, "Open");
+  now += PR_TTL + 1;
+  await reader.refresh(git(), {});
   const marker = prMarker(reader.state(git()), now);
   assert.equal(marker.label, "Open ?");
   assert.equal(marker.url, "https://github.com/team/project/pull/42");

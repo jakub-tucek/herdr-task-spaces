@@ -74,10 +74,12 @@ export class PullRequests {
         work = (async () => {
           const previous = this.targets.get(git.repo);
           let entry;
-          try { entry = { at: this.now(), value: prTarget(await this.loadRemotes(location)), error: null }; }
+          try { entry = { at: this.now(), goodAt: this.now(), value: prTarget(await this.loadRemotes(location)), error: null }; }
           // A machine that went away keeps the identity it last reported, so its
-          // PRs stay readable here; the badge says the reading is outdated.
-          catch { entry = { at: this.now(), value: previous?.value ?? null, error: "Cannot read this checkout's Git remotes. PR status may be outdated." }; }
+          // PRs stay readable here; the badge says the reading is outdated, but
+          // only once the failures outlast the grace period.
+          catch { entry = { at: this.now(), goodAt: previous?.goodAt ?? null, value: previous?.value ?? null,
+            error: "Cannot read this checkout's Git remotes. PR status may be outdated." }; }
           this.targets.set(git.repo, entry);
           return entry;
         })();
@@ -177,7 +179,11 @@ export class PullRequests {
       && (found?.kind === "merged" || INTEGRATION.includes(found?.base))) return null;
     // An outdated reading still carries the PR and its link: keep showing them,
     // marked outdated, rather than dropping to "no idea".
-    const outdated = old || Boolean(target.error);
+    // A brief failure to reach the checkout's machine is not an outdated badge:
+    // the PR list is read here and keeps working. Say outdated once it lasts.
+    const lost = Boolean(target.error)
+      && (target.goodAt == null || this.now() - target.goodAt >= PR_TTL + PR_GRACE);
+    const outdated = old || lost;
     if (!found) {
       return old || !data.complete
         ? { kind: "unknown", error: data.error ?? target.error ?? "GitHub's PR list exceeded the lookup limit. This branch's status is unknown." }
