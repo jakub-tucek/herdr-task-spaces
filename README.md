@@ -9,6 +9,8 @@ named groups, and keep the same spaces, terminals, and menus.
 ## What it does
 
 - Groups by **machine → repository → task group**. Machines and repos stay separate.
+- Shows free disk space (home volume) and CPU usage on each connected machine's
+  header, macOS and Linux. Red at 90% used; hidden when a reading fails.
 - Reads group membership from branch names; custom groups need no registration.
 - Shows **Draft**, **Open**, **Approved**, **Merged**, or **PR ?** with the PR number and URL in a tooltip.
 - **Approved** replaces Open once GitHub's review decision for that PR is approved.
@@ -161,7 +163,8 @@ shows no badge; a failed or still-truncated branch lookup shows PR ?.
 
 This mod has its own monitoring, separate from Annotator: one filesystem watch
 per local Git directory, an inherited 250 ms scheduling check, 15-second machine
-refresh, and a 60-second foreground Git fallback. PR refresh uses that scheduler,
+refresh, a 60-second foreground Git fallback, and a 30-second disk/CPU reading per
+connected machine while the window is visible. PR refresh uses that scheduler,
 not another watcher or daemon. Cached badges can lag GitHub by five minutes.
 
 Right-click menus and explicit row actions retain Herdr's normal space controls.

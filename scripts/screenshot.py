@@ -100,7 +100,7 @@ script = script.replace("init(_props, cx) {", "init(_props, cx) {" + init, 1)
 script = script.replace("  render() {", "  renderSpaces() {", 1)
 script = script.rstrip()[:-1] + wrapper + "\n}\n"
 try:
-    for name in ["groups.js", "pull-requests.js"]:
+    for name in ["groups.js", "machine-stats.js", "pull-requests.js"]:
         shutil.copy2(source / name, driver / name)
     (driver / "main.js").write_text(script)
     (driver / "mod.json").write_text(json.dumps({"place":"none","overlay":{"width":1280,"height":800}}))

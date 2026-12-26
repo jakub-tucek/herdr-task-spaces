@@ -3,8 +3,9 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { spaces, machines, panes, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout, props } from "herdr";
+import { spaces, machines, panes, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout, props, checking } from "herdr";
 import { sections, taskTitle, readFolded, configuredGroups, heldBranch } from "./groups.js";
+import { MachineStats, STATS_SCRIPT, diskText } from "./machine-stats.js";
 import { PullRequests, PR_TTL, prMarker } from "./pull-requests.js";
 
 async function gitRemotes({ cwd, on }) {
@@ -121,7 +122,11 @@ export default class Spaces extends View {
     this.machines = [];
     this.folded = readFolded(localStorage.getItem("machines.folded"));
     this.taskFolded = readFolded(localStorage.getItem("tasks.folded"));
+    this.machineStats = new MachineStats({
+      run: async (on) => (await exec("sh", ["-c", STATS_SCRIPT], { on, timeout: 15000 })).stdout,
+    });
     this.refreshMachines(cx);
+    cx.timer.every(5000, cx => this.refreshStats(cx));
     cx.timer.every(15000, cx => this.refreshMachines(cx));
     // `git status` walks the whole tree, on another machine a process there:
     // only when its answer could have changed (see `due`).
@@ -191,6 +196,25 @@ export default class Spaces extends View {
       try { const r = await hc(["machine", "ls", "--json"]); if (r.code === 0) this.machines = (JSON.parse(r.stdout).machines ?? []).filter((m) => !m.temporary); } catch {}
       cx.notify();
     });
+  }
+
+  refreshStats(cx) {
+    if (checking() || !window()?.visible || narrow()) return;
+    const connected = this.machines.filter(m => m.state === "connected").map(m => m.name);
+    for (const machine of [null, ...connected]) {
+      cx.spawn(async cx => { if (await this.machineStats.refresh(machine)) cx.notify(); });
+    }
+  }
+
+  statsLabel(machine, t) {
+    const stats = this.machineStats?.get(machine);
+    if (!stats) return null;
+    const disk = stats.freeBytes === null ? null : diskText(stats.freeBytes);
+    const part = (text, high) => div().flex_none().when(high, el => el.text_color(t.blocked)).child(text);
+    return h_flex().id(`machine-stats-${machine ?? "local"}`).flex_none().gap(6).items_center().text_size(10.5)
+      .when(disk !== null, el => el.child(part(disk, stats.diskUsed >= 90)))
+      .when(stats.cpu !== null, el => el.child(part(`CPU ${stats.cpu}%`, stats.cpu >= 90)))
+      .tooltip([disk && `${disk} free on the home disk (${stats.diskUsed}% used)`, stats.cpu !== null && `CPU ${stats.cpu}% busy`].filter(Boolean).join("\n"));
   }
 
   // One look at a time, each place once however often it was asked for meanwhile.
@@ -333,6 +357,7 @@ export default class Spaces extends View {
       const machine = this.machines.find(k => k.name === m);
       const connected = !m || machine?.state === "connected";
       const folded = this.folded.has(m);
+      const stats = connected && !collapsed ? this.statsLabel(m, t) : null;
       const head = h_flex().id(`machine-${m ?? "local"}`).h(26).flex_none().px(collapsed ? 2 : 8).gap(7).items_center().text_size(11).text_color(t.dim)
         .cursor_pointer().hover(s => s.bg(t.hover))
         .on_click((_e, cx) => {
@@ -343,6 +368,7 @@ export default class Spaces extends View {
         .child(svg(`mods/workspace-chrome/${m ? "server" : "monitor"}.svg`).size(13).flex_none())
         .when(!collapsed, el => el.child(div().flex_1().truncate().child(m ?? "This computer"))
           .when(!connected, el => el.child(div().flex_none().child((machine?.state ?? "asleep").replace(/_/g, " "))))
+          .when(Boolean(stats), el => el.child(stats))
           .when(connected, el => el.child(div().id(`machine-add-${m ?? "local"}`).flex_none().px(4).rounded(4).hover(s => s.bg(t.hover).text_color(t.foreground))
             .on_click((_e, cx) => { cx.stop_propagation(); run("space.new", m ? { machine: m } : {}); }).child("+")))
           .child(div().size(6).rounded(3).flex_none().bg(connected ? t.ansi2 : t.dim))

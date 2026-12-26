@@ -11,7 +11,7 @@ import shutil
 import subprocess
 import tempfile
 
-FILES = ("groups.js", "pull-requests.js", "main.js", "mod.json")
+FILES = ("groups.js", "machine-stats.js", "pull-requests.js", "main.js", "mod.json")
 PROJECT = "herdr-task-spaces"
 
 
@@ -38,10 +38,15 @@ def validate_target(target, receipt):
         return
     if not target.is_dir():
         raise ValueError(f"Not a mod directory: {target}")
-    if not isinstance(receipt, dict) or receipt.get("project") != PROJECT or set(receipt.get("files", {})) != set(FILES):
+    if not isinstance(receipt, dict) or receipt.get("project") != PROJECT or not receipt.get("files") or not set(receipt["files"]) <= set(FILES):
         raise ValueError(f"Existing mod has no matching receipt: {target}. Use --name with an unused name.")
     for name in FILES:
         file = target / name
+        if name not in receipt["files"]:
+            # A newer release may add files; never replace one we did not install.
+            if file.exists() or file.is_symlink():
+                raise ValueError(f"Unexpected file in installed mod: {file}. Use --name with an unused name.")
+            continue
         if file.is_symlink() or not file.is_file() or digest(file) != receipt["files"][name]:
             raise ValueError(f"Installed mod changed locally; preserve it before updating: {file}")
 

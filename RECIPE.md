@@ -72,6 +72,7 @@ or message an agent automatically.
 - `mods/task-spaces/main.js`: native GPUI sidebar and the original Spaces refresh,
   menus, selection, and rail behavior, modified for grouping and PR badges.
 - `groups.js`: parsing, scoped display model, ordering, configuration, fold keys.
+- `machine-stats.js`: disk/CPU script and parser, 30-second readings per machine.
 - `pull-requests.js`: remote identities, per-repo caching, PR matching, pagination.
 - `props()`, `spaces()`, `panes()`, `machines()`, `layout()`, theme/shared state,
   native file watches, local hc, read-only Git, and local gh.
