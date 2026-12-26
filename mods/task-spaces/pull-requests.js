@@ -39,19 +39,22 @@ export function prMarker(pr, now = Date.now()) {
   if (!pr) return null;
   if (pr.kind === "unknown") return { label: "PR ?", tone: "dim", title: pr.error };
   const label = pr.kind === "merged" ? "Merged" : pr.kind === "draft" ? "Draft" : pr.approved ? "Approved" : "Open";
+  const unresolved = typeof pr.unresolved === "number" && pr.unresolved > 0 ? pr.unresolved : 0;
+  const comments = unresolved ? `\n${unresolved} unresolved comment${unresolved === 1 ? "" : "s"}` : "";
   const tail = pr.count > 1 ? `\n${pr.count - 1} more PR(s) for this branch` : "";
   // Outdated: the last known state and its link, with a question mark and when
   // it was last confirmed, rather than losing both.
   const stale = pr.stale
     ? `\nOutdated: last confirmed ${since(pr.since, now)}${pr.error ? `\n${pr.error}` : ""}` : "";
-  return { label: pr.stale ? `${label} ?` : label, url: pr.url, stale: Boolean(pr.stale),
+  return { label: pr.stale ? `${label} ?` : label, url: pr.url, stale: Boolean(pr.stale), unresolved,
     tone: pr.stale ? "dim" : pr.kind === "merged" ? "ansi5" : pr.kind === "draft" ? "muted" : pr.approved ? "ansi6" : "ansi2",
-    title: `${label} PR #${pr.number}\n${pr.url}${tail}${stale}` };
+    title: `${label} PR #${pr.number}\n${pr.url}${comments}${tail}${stale}` };
 }
 
 const branchKey = (target, branch) => JSON.stringify([target.base, target.head, branch]);
-function matchingPr(data, head, branch) {
-  const matches = data.items.filter(pr => pr.head === head && pr.branch === branch);
+function matchingPr(data, head, branch, oid = null) {
+  const matches = data.items.filter(pr => pr.head === head && pr.branch === branch
+    && (pr.kind !== "merged" || !oid || !pr.headSha || pr.headSha === oid));
   const found = matches.find(pr => pr.kind === "open") ?? matches.find(pr => pr.kind === "draft")
     ?? (data.openComplete ? matches[0] : null);
   return { matches, found };
@@ -93,7 +96,7 @@ export class PullRequests {
     let changed = await this.refreshList(repository, repository);
     const data = this.repositories.get(repository);
     // A repository's history cap says nothing about this particular branch.
-    if (data && !data.error && !data.complete && !matchingPr(data, target.value.head, git.branch).found) {
+    if (data && !data.error && !data.complete && !matchingPr(data, target.value.head, git.branch, git.oid).found) {
       changed = await this.refreshList(repository, branchKey(target.value, git.branch),
         { head: target.value.head, branch: git.branch }) || changed;
     }
@@ -122,6 +125,7 @@ export class PullRequests {
               }
               const head = pr.head.repo?.full_name?.toLowerCase();
               if (head) items.push({ head, branch: pr.head.ref, number: pr.number,
+                headSha: typeof pr.head.sha === "string" ? pr.head.sha : null,
                 base: typeof pr.base?.ref === "string" ? pr.base.ref : null,
                 kind: state === "closed" ? "merged" : pr.draft ? "draft" : "open", url: `https://github.com/${repository}/pull/${pr.number}` });
             }
@@ -149,12 +153,19 @@ export class PullRequests {
   // A review failure never denies the PR itself: the badge stays Open.
   async markApproved(repository, items) {
     if (!this.loadApprovals) return;
-    const numbers = [...new Set(items.filter(pr => pr.kind === "open").map(pr => pr.number))].sort((a, b) => a - b);
+    const numbers = [...new Set(items.filter(pr => pr.kind === "open" || pr.kind === "draft").map(pr => pr.number))].sort((a, b) => a - b);
     if (!numbers.length) return;
     let approved;
     try { approved = await this.loadApprovals(repository, numbers); }
     catch { return; }
-    for (const pr of items) if (pr.kind === "open" && approved?.has(pr.number)) pr.approved = true;
+    const unresolved = approved?.unresolved;
+    for (const pr of items) {
+      if (pr.kind === "open" && approved?.has(pr.number)) pr.approved = true;
+      if (pr.kind === "open" || pr.kind === "draft") {
+        const count = unresolved?.get(pr.number) ?? 0;
+        if (count > 0) pr.unresolved = count;
+      }
+    }
   }
 
   state(git) {
@@ -167,12 +178,12 @@ export class PullRequests {
     if (!target.value) return null; // Not a supported GitHub remote.
     let data = this.repositories.get(target.value.base);
     if (!data) return null;
-    if (!data.complete && !matchingPr(data, target.value.head, git.branch).found) {
+    if (!data.complete && !matchingPr(data, target.value.head, git.branch, git.oid).found) {
       data = this.repositories.get(branchKey(target.value, git.branch)) ?? data;
     }
     const old = data.validAt == null || this.now() - data.validAt >= PR_TTL + PR_GRACE
       || this.now() - target.at >= PR_TTL + PR_GRACE;
-    const { matches, found } = matchingPr(data, target.value.head, git.branch);
+    const { matches, found } = matchingPr(data, target.value.head, git.branch, git.oid);
     // Promotion PRs do not mean a long-lived integration branch is finished, and
     // a release PR from develop into master is not this checkout's work.
     if (INTEGRATION.includes(git.branch)

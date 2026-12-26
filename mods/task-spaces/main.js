@@ -4,7 +4,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { spaces, machines, panes, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout, props } from "herdr";
-import { sections, taskTitle, readFolded, configuredGroups } from "./groups.js";
+import { sections, taskTitle, readFolded, configuredGroups, heldBranch } from "./groups.js";
 import { PullRequests, PR_TTL, prMarker } from "./pull-requests.js";
 
 async function gitRemotes({ cwd, on }) {
@@ -31,7 +31,7 @@ async function githubPulls(repository, page, state = "open", filter) {
 // REST has no such field per PR, so this is GraphQL; it stays local like pulls.
 async function githubApprovals(repository, numbers) {
   const [owner, name] = repository.split("/");
-  const fields = numbers.map((number) => `pr${number}: pullRequest(number: ${number}) { state isDraft reviewDecision }`).join(" ");
+  const fields = numbers.map((number) => `pr${number}: pullRequest(number: ${number}) { state isDraft reviewDecision reviewThreads(first: 100) { nodes { isResolved } } }`).join(" ");
   let result;
   try {
     result = await exec("gh", ["api", "--hostname", "github.com", "graphql",
@@ -44,11 +44,20 @@ async function githubApprovals(repository, numbers) {
   const repo = JSON.parse(result.stdout)?.data?.repository;
   if (!repo || typeof repo !== "object") throw new Error("GitHub returned no review status for this repository.");
   const approved = new Set();
+  const unresolved = new Map();
   for (const number of numbers) {
     const pr = repo[`pr${number}`];
     // Only an open, ready PR whose aggregate decision is APPROVED counts.
-    if (pr && pr.state === "OPEN" && pr.isDraft === false && pr.reviewDecision === "APPROVED") approved.add(number);
+    if (pr && pr.state === "OPEN") {
+      if (pr.isDraft === false && pr.reviewDecision === "APPROVED") approved.add(number);
+      const threads = pr.reviewThreads?.nodes;
+      if (Array.isArray(threads)) {
+        const count = threads.filter((thread) => thread && thread.isResolved === false).length;
+        if (count > 0) unresolved.set(number, count);
+      }
+    }
   }
+  approved.unresolved = unresolved;
   return approved;
 }
 
@@ -92,7 +101,8 @@ export function tone(t, status) {
 
 export default class Spaces extends View {
   init(_props, cx) {
-    this.git = {}; // where() -> { name, branch, ahead, behind, repo, linked }, null: not a repo
+    this.git = {}; // where() -> { name, branch, held, ahead, behind, repo, linked }, null: not a repo
+    this.lastBranch = {}; // where() -> { branch, at }: its branch when last on one
     this.checked = {}; // where() -> when it was last looked at
     this.unsure = new Set(); // where()s git couldn't answer for (a machine away)
     this.pending = new Set(); // where()s to look at next
@@ -222,16 +232,30 @@ export default class Spaces extends View {
       const repo = common.stdout.trim();
       const name = repo.endsWith("/.git") ? base(repo.slice(0, -5)) : base(repo).replace(/\.git$/, "");
       if (top.code !== 0 || common.code !== 0 || !repo) { this.unsure.add(key); return; }
-      const info = { name, branch: null, ahead: 0, behind: 0, dirty: false, repo: JSON.stringify([on, repo]), linked: repo !== `${top.stdout.trim()}/.git` };
+      const info = { name, branch: null, oid: null, ahead: 0, behind: 0, dirty: false, repo: JSON.stringify([on, repo]), linked: repo !== `${top.stdout.trim()}/.git` };
       for (const line of r.stdout.split("\n")) {
         if (line && !line.startsWith("#")) info.dirty = true;
-        if (line.startsWith("# branch.head ")) info.branch = line.slice(14);
+        if (line.startsWith("# branch.oid ")) {
+          const oid = line.slice(13).trim();
+          if (oid && oid !== "(initial)") info.oid = oid;
+        } else if (line.startsWith("# branch.head ")) info.branch = line.slice(14);
         else if (line.startsWith("# branch.ab ")) {
           const [a, b] = line.slice(12).split(" ");
           info.ahead = Math.abs(parseInt(a, 10)) || 0;
           info.behind = Math.abs(parseInt(b, 10)) || 0;
         }
       }
+      let rebasing = null;
+      if (info.branch === "(detached)") {
+        const paths = await exec("git", ["rev-parse", "--git-path", "rebase-merge/head-name", "--git-path", "rebase-apply/head-name"], { cwd, on });
+        // cat exits non-zero for the missing one of the two; the other's text still counts.
+        if (paths.code === 0) rebasing = (await exec("cat", paths.stdout.trim().split("\n"), { cwd, on })).stdout;
+      }
+      const now = Date.now();
+      const held = heldBranch(info.branch, { rebasing, previous: this.lastBranch[key], now });
+      info.branch = held.branch;
+      info.held = held.held;
+      if (held.fresh) this.lastBranch[key] = { branch: info.branch, at: now };
       this.git[key] = info;
       this.refreshPr(info, { cwd, on }, cx);
       if (!on) this.watch(repo, cx);
@@ -370,7 +394,7 @@ export default class Spaces extends View {
     const same = (a) => a.toLowerCase() === name.toLowerCase();
     const branch = same(raw) || raw === "master" || raw === "main" ? "" : raw;
     const repo = tree || same(g.name) ? "" : g.name;
-    const where = [repo, branch].filter(Boolean).join(" \u00b7 ");
+    const where = [repo, branch, g.held ? "detached" : ""].filter(Boolean).join(" \u00b7 ");
     return h_flex()
       .flex_1()
       .min_w(0)
@@ -441,6 +465,15 @@ export default class Spaces extends View {
             .when(Boolean(pr), el => el.child(div().id(`pr-state-${w.id}`).flex_none().px(5).py(1).rounded(4)
               .bg((t[pr.tone] ?? t.dim) + "18").text_color(t[pr.tone] ?? t.dim).text_size(10).child(pr.label).tooltip(pr.title)
               .when(Boolean(pr.url), badge => badge.cursor_pointer().hover(s => s.bg((t[pr.tone] ?? t.dim) + "30"))
+                .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+                .on_mouse_up("left", (_e, cx) => {
+                  cx.stop_propagation(); this.pressed = null; this.over = null; cx.notify();
+                })
+                .on_click((_e, cx) => { cx.stop_propagation(); cx.open_url(pr.url); }))))
+            .when(Boolean(pr?.unresolved), el => el.child(div().id(`pr-comments-${w.id}`).flex_none().px(5).py(1).rounded(4)
+              .bg(t.blocked + "22").text_color(t.blocked).text_size(10).child(`💬 ${pr.unresolved}`)
+              .tooltip(`${pr.unresolved} unresolved comment${pr.unresolved === 1 ? "" : "s"}\n${pr.url}`)
+              .when(Boolean(pr.url), badge => badge.cursor_pointer().hover(s => s.bg(t.blocked + "38"))
                 .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
                 .on_mouse_up("left", (_e, cx) => {
                   cx.stop_propagation(); this.pressed = null; this.over = null; cx.notify();

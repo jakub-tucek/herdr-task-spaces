@@ -332,3 +332,57 @@ test("a failed or unparsable review read throws instead of denying approval sile
   await assert.rejects(adapters(async () => ({ code: 1, stderr: "gh: Bad credentials" })).githubApprovals("team/project", [42]), /Bad credentials/);
   await assert.rejects(adapters(async () => ({ code: 0, stdout: "{}" })).githubApprovals("team/project", [42]), /review status/);
 });
+
+test("GraphQL review batch also counts unresolved review threads for open and draft PRs", async () => {
+  const api = adapters(async () => ({
+    code: 0,
+    stdout: JSON.stringify({ data: { repository: {
+      pr42: { state: "OPEN", isDraft: false, reviewDecision: "APPROVED",
+        reviewThreads: { nodes: [{ isResolved: false }, { isResolved: true }, { isResolved: false }] } },
+      pr43: { state: "OPEN", isDraft: true, reviewDecision: null,
+        reviewThreads: { nodes: [{ isResolved: false }] } },
+      pr44: { state: "MERGED", isDraft: false, reviewDecision: "APPROVED",
+        reviewThreads: { nodes: [{ isResolved: false }] } },
+    } } }),
+  }));
+  const result = await api.githubApprovals("team/project", [42, 43, 44]);
+  assert.deepEqual([...result], [42]);
+  assert.equal(result.unresolved.get(42), 2);
+  assert.equal(result.unresolved.get(43), 1);
+  assert.equal(result.unresolved.has(44), false);
+
+  const reader = new PullRequests({ remotes: async () => remotes,
+    pulls: async (_repo, _page, state) => state === "open" ? [pr(), { ...pr(true, "draft"), number: 43 }] : [],
+    approvals: async () => result });
+  await reader.refresh(git(), {});
+  const openMarker = prMarker(reader.state(git()));
+  assert.equal(openMarker.label, "Approved");
+  assert.equal(openMarker.unresolved, 2);
+  assert.match(openMarker.title, /2 unresolved comments/);
+  const draftMarker = prMarker(reader.state(git("local-repo", "draft")));
+  assert.equal(draftMarker.label, "Draft");
+  assert.equal(draftMarker.unresolved, 1);
+  assert.match(draftMarker.title, /1 unresolved comment\b/);
+});
+
+test("reused branch with a new commit SHA does not inherit an old Merged badge", async () => {
+  const mergedPr = {
+    ...pr(false, "feat/reused"),
+    state: "closed",
+    merged_at: "2026-12-20T10:00:00Z",
+    head: { ref: "feat/reused", sha: "aaaa1111", repo: { full_name: "team/project" } },
+  };
+  const openPr = {
+    ...pr(false, "feat/active"),
+    number: 99,
+    head: { ref: "feat/active", sha: "bbbb2222", repo: { full_name: "team/project" } },
+  };
+  const reader = new PullRequests({
+    remotes: async () => remotes,
+    pulls: async (_repo, _page, state) => (state === "open" ? [openPr] : [mergedPr]),
+  });
+  await reader.refresh({ ...git("local-repo", "feat/reused"), oid: "aaaa1111" }, {});
+  assert.equal(prMarker(reader.state({ ...git("local-repo", "feat/reused"), oid: "aaaa1111" })).label, "Merged");
+  assert.equal(reader.state({ ...git("local-repo", "feat/reused"), oid: "cccc3333" }), null);
+  assert.equal(prMarker(reader.state({ ...git("local-repo", "feat/active"), oid: "dddd4444" })).label, "Open");
+});

@@ -25,6 +25,21 @@ export function branchTask(branch) {
   return { issue: match[1], group: match[2], task: match[3], lead: match[3] === "orchestrator" };
 }
 
+// A checkout passes through detached HEAD (a rebase, a cherry-pick) without
+// leaving its branch: keep its group and PR badge meanwhile.
+export const DETACHED_GRACE = 10 * 60 * 1000;
+const realBranch = branch => typeof branch === "string" && branch !== "(detached)" && branch !== "(initial)";
+
+// `fresh`: the branch was read just now, so it restarts the grace period.
+export function heldBranch(head, { rebasing, previous, now }) {
+  if (realBranch(head)) return { branch: head, held: false, fresh: true };
+  // A rebase of a detached HEAD records "detached HEAD", not a ref.
+  const name = /^refs\/heads\/(\S+)/.exec(typeof rebasing === "string" ? rebasing.trim() : "")?.[1];
+  if (name) return { branch: name, held: true, fresh: true };
+  if (realBranch(previous?.branch) && now - previous.at < DETACHED_GRACE) return { branch: previous.branch, held: true, fresh: false };
+  return { branch: head, held: false, fresh: false };
+}
+
 export function foldKey(machine, repo, group) {
   return JSON.stringify([machine ?? null, repo, group]);
 }

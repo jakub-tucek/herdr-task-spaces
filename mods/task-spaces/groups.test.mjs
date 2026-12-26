@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { branchTask, foldKey, readFolded, sections, taskTitle, naturalCompare, configuredGroups, GROUPS } from "./groups.js";
+import { branchTask, foldKey, readFolded, sections, taskTitle, naturalCompare, configuredGroups, GROUPS, heldBranch, DETACHED_GRACE } from "./groups.js";
 import { prMarker } from "./pull-requests.js";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
@@ -157,6 +157,10 @@ test("sidebar renders groups; collapse, reopen, row selection and compact naviga
   const unknown = nodes.filter(n => n.id === "pr-state-lead").at(-1);
   assert.ok(unknown.children.includes("PR ?"));
   assert.equal(unknown.events.on_click, undefined, "unknown status is not a link");
+  sidebar.pullRequests = { state: () => ({ kind: "open", number: 7, url: "https://github.com/team/project/pull/7" }) };
+  renderRow({ ...rows[1], g: { ...rows[1].g, held: true }, tree: "task" }, t);
+  assert.ok(nodes.some(n => n.children.some(c => typeof c === "string" && c.endsWith("· detached"))));
+  assert.ok(nodes.filter(n => n.id === "pr-state-task").at(-1).children.includes("Open"));
 });
 
 test("markers create custom groups; configuration only sets display labels and order", () => {
@@ -176,6 +180,23 @@ test("issue numbers do not split groups; branch changes update membership", () =
   assert.deepEqual(sections(input)[0].groups.map(g => g.key), ["security", "bank"]);
   input[0].g.branch = "16431-db";
   assert.deepEqual(sections(input)[0].groups.map(g => g.key), ["security", null]);
+});
+
+test("detached HEAD keeps its branch through a rebase and a grace period", () => {
+  const previous = { branch: "17136-g-bank-statement-name", at: 0 };
+  assert.deepEqual(heldBranch("feature", { previous, now: 1 }), { branch: "feature", held: false, fresh: true });
+  assert.deepEqual(heldBranch("(detached)", { rebasing: "refs/heads/17136-g-bank-statement-name\n", now: DETACHED_GRACE * 9 }),
+    { branch: "17136-g-bank-statement-name", held: true, fresh: true });
+  assert.deepEqual(heldBranch("(detached)", { rebasing: "detached HEAD\n", previous, now: DETACHED_GRACE }),
+    { branch: "(detached)", held: false, fresh: false });
+  assert.deepEqual(heldBranch("(detached)", { rebasing: "", previous, now: DETACHED_GRACE - 1 }),
+    { branch: previous.branch, held: true, fresh: false });
+  assert.equal(heldBranch("(detached)", { previous, now: DETACHED_GRACE }).branch, "(detached)");
+  assert.equal(heldBranch("(detached)", { previous: { branch: "(detached)", at: 0 }, now: 1 }).branch, "(detached)");
+  assert.equal(heldBranch("(initial)", { now: 1 }).branch, "(initial)");
+  const held = row("held", "17136-g-bank-statement-name");
+  held.g.held = true;
+  assert.deepEqual(sections([held])[0].groups.map(g => g.key), ["bank"]);
 });
 
 test("layout props configure labels/order without source edits; malformed config uses defaults", () => {

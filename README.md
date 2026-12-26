@@ -97,6 +97,9 @@ Branches without the marker, main/develop, and detached HEAD stay directly under
 the repository. Nothing guesses a group from a task name. Old Ungrouped fold
 state cannot hide these rows.
 
+A rebase keeps the branch it is rebasing: its group and PR badge stay, marked
+`detached`. Any other detached HEAD keeps the last branch for 10 minutes first.
+
 ## Configure without editing code
 
 Edit the Spaces node's `content` in your **personal layout**, keeping its existing
