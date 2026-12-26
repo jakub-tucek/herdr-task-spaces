@@ -1,5 +1,7 @@
 # Herdr Task Spaces
 
+> **Moved to [herdr-watcher](https://github.com/jakub-tucek/herdr-watcher)**, with full history. This repo is archived.
+
 Group Herdr worktrees by repository and task, with **Draft/Open/Approved/Merged GitHub PR badges**
 beside each branch. Keep ordinary workspaces directly under their repo, collapse
 named groups, and keep the same spaces, terminals, and menus.
